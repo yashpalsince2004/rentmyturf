@@ -143,17 +143,21 @@ class _TurfBookingConfirmScreenState extends State<TurfBookingConfirmScreen> {
 
               const SizedBox(height: 20),
 
-              // --- 3. INPUT: PHONE NUMBER (LIMIT 10 DIGITS) ---
+              // --- 3. INPUT: PHONE NUMBER (OPTIONAL) ---
               TextFormField(
                 controller: _phoneController,
                 style: const TextStyle(color: Colors.white),
                 keyboardType: TextInputType.phone,
-                maxLength: 10, // 🔹 Limits input to 10 chars
-                decoration: _inputDecoration("Phone Number", Icons.phone_android_rounded).copyWith(
-                  counterText: "", // Hides the "0/10" counter text for cleanliness
+                maxLength: 10,
+                // Changed Label to indicate Optional
+                decoration: _inputDecoration("Phone Number (Optional)", Icons.phone_android_rounded).copyWith(
+                  counterText: "",
                 ),
                 validator: (val) {
-                  if (val == null || val.isEmpty) return "Enter phone number";
+                  // If empty, return null (It is valid because it's optional)
+                  if (val == null || val.isEmpty) return null;
+
+                  // If the user DOES type something, make sure it is valid
                   if (val.length != 10) return "Phone number must be exactly 10 digits";
                   return null;
                 },
@@ -262,35 +266,85 @@ class _TurfBookingConfirmScreenState extends State<TurfBookingConfirmScreen> {
   Future<void> _submitBooking() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => isBooking = true);
+
     try {
       final user = FirebaseAuth.instance.currentUser;
-      String dbDateKey = DateFormat('yyyy-MM-dd').format(widget.date);
+
+      // 1. Format Date to dd/MM/yyyy
+      String slotDate = DateFormat('dd/MM/yyyy').format(widget.date);
+
+      // 2. Generate Slot Summary Safely
+      String slotSummary = "";
+      if (widget.selectedSlots.isNotEmpty) {
+        String firstSlot = widget.selectedSlots.first;
+        String lastSlot = widget.selectedSlots.last;
+
+        // Get Start Time
+        String startTime = firstSlot.contains(" - ")
+            ? firstSlot.split(" - ")[0]
+            : firstSlot;
+
+        // Get End Time
+        String endTime;
+        if (lastSlot.contains(" - ")) {
+          // If format is "11:00 AM - 12:00 PM"
+          endTime = lastSlot.split(" - ")[1];
+        } else {
+          // If format is just "11:00 AM", calculate end time (Start + 1 Hour)
+          try {
+            // Parse time loosely to avoid format errors (trim spaces)
+            DateTime parsedTime = DateFormat("h:mm a").parse(lastSlot.trim());
+            DateTime calculatedEnd = parsedTime.add(const Duration(hours: 1));
+            endTime = DateFormat("h:mm a").format(calculatedEnd);
+          } catch (e) {
+            // Fallback if parsing fails: just show the slot itself
+            endTime = lastSlot;
+          }
+        }
+
+        slotSummary = "$startTime - $endTime";
+      }
 
       double total = double.parse(_totalAmountController.text);
       double paid = double.tryParse(_paidAmountController.text) ?? 0.0;
-      double remaining = total - paid;
+      double balance = total - paid;
 
-      await FirebaseFirestore.instance.collection('bookings').add({
-        'turfId': widget.turfId,
-        'date': dbDateKey,
-        'slots': widget.selectedSlots,
-        'bookedBy': "Owner (Walk-in)",
-        'customerName': _nameController.text.trim(),
-        'customerPhone': _phoneController.text.trim(),
-        'totalAmount': total,
-        'amountPaid': paid,
-        'remainingAmount': remaining,
-        'ownerId': user?.uid,
+      DocumentReference bookingRef = FirebaseFirestore.instance.collection('bookings').doc();
+
+      await bookingRef.set({
+        'booking_id': bookingRef.id,
+        'turf_id': widget.turfId,
+        'turf_name': widget.turfName,
+        'owner_id': user?.uid,
+
+        // Customer Details
+        'booked_by': "owner",
+        'customer_name': _nameController.text.trim(),
+        'customer_phone': _phoneController.text.trim(),
+
+        // Slot Details
+        'slot_date': slotDate,
+        'slot': slotSummary,           // e.g., "10:00 AM - 12:00 PM"
+        'slots': widget.selectedSlots, // The raw list
+
+        // Payment Details
+        'amount_total': total,
+        'amount_paid': paid,
+        'amount_balance': balance,
+        'payment_method': 'Cash',
+
         'status': 'confirmed',
         'timestamp': FieldValue.serverTimestamp(),
-        'paymentStatus': remaining <= 0 ? 'Full Paid' : (paid > 0 ? 'Partial' : 'Pending'),
-        'isWalkIn': true,
       });
 
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       setState(() => isBooking = false);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Error: $e"), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Error: $e"), backgroundColor: Colors.red)
+        );
+      }
     }
   }
 }

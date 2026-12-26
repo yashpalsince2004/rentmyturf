@@ -18,9 +18,12 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
 
   final TextEditingController nameCtrl = TextEditingController();
   final TextEditingController addressCtrl = TextEditingController();
-  // 1. NEW CONTROLLER
   final TextEditingController descCtrl = TextEditingController();
-  final TextEditingController priceCtrl = TextEditingController();
+
+  final TextEditingController priceMorningCtrl = TextEditingController();
+  final TextEditingController priceAfternoonCtrl = TextEditingController();
+  final TextEditingController priceEveningCtrl = TextEditingController();
+  final TextEditingController priceNightCtrl = TextEditingController();
 
   // City Dropdown Logic
   String? selectedCity;
@@ -29,12 +32,6 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
     "Chennai", "Kolkata", "Ahmedabad", "Kalyan", "Thane",
     "Navi Mumbai", "Nashik", "Nagpur"
   ];
-
-  String formatTime12(TimeOfDay t) {
-    final now = DateTime.now();
-    final dt = DateTime(now.year, now.month, now.day, t.hour, t.minute);
-    return TimeOfDay.fromDateTime(dt).format(context);
-  }
 
   TimeOfDay? openingTime;
   TimeOfDay? closingTime;
@@ -46,6 +43,35 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
   final Color cardColor = const Color(0xFF1E1E1E);
   final Color accentColor = const Color(0xFF00E676);
   final Color inputColor = const Color(0xFF2C2C2C);
+
+  // --- HELPER: Check if a session is active based on times ---
+  bool isSessionActive(double sessionStart, double sessionEnd) {
+    if (openingTime == null || closingTime == null) return false;
+
+    double open = openingTime!.hour + (openingTime!.minute / 60.0);
+    double close = closingTime!.hour + (closingTime!.minute / 60.0);
+
+    // Handle overnight case (e.g. Open 10 PM, Close 2 AM)
+    if (close < open) {
+      // Check overlap with Day portion (Open to Midnight) OR Night portion (Midnight to Close)
+      return _checkOverlap(open, 24.0, sessionStart, sessionEnd) ||
+          _checkOverlap(0.0, close, sessionStart, sessionEnd);
+    } else {
+      // Standard day case
+      return _checkOverlap(open, close, sessionStart, sessionEnd);
+    }
+  }
+
+  bool _checkOverlap(double start1, double end1, double start2, double end2) {
+    return start1 < end2 && start2 < end1;
+  }
+  // -----------------------------------------------------------
+
+  String formatTime12(TimeOfDay t) {
+    final now = DateTime.now();
+    final dt = DateTime(now.year, now.month, now.day, t.hour, t.minute);
+    return TimeOfDay.fromDateTime(dt).format(context);
+  }
 
   Future<void> pickImages() async {
     final picked = await picker.pickMultiImage();
@@ -60,16 +86,29 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
     if (!_formKey.currentState!.validate()) return;
 
     if (selectedCity == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please select a city")),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Please select a city")));
+      return;
+    }
+    if (images.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Please upload at least 1 image")));
+      return;
+    }
+    if (openingTime == null || closingTime == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Please set opening and closing times")));
       return;
     }
 
-    if (images.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please upload at least 1 image")),
-      );
+    // --- Validate ONLY Visible Fields ---
+    bool showMorning = isSessionActive(6, 12);
+    bool showAfternoon = isSessionActive(12, 17);
+    bool showEvening = isSessionActive(17, 24);
+    bool showNight = isSessionActive(0, 6);
+
+    if ((showMorning && int.tryParse(priceMorningCtrl.text) == null) ||
+        (showAfternoon && int.tryParse(priceAfternoonCtrl.text) == null) ||
+        (showEvening && int.tryParse(priceEveningCtrl.text) == null) ||
+        (showNight && int.tryParse(priceNightCtrl.text) == null)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Please enter prices for all visible sessions")));
       return;
     }
 
@@ -79,24 +118,33 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
       final uid = FirebaseAuth.instance.currentUser!.uid;
       final turfId = FirebaseFirestore.instance.collection("turfs").doc().id;
 
-      // Upload Images
       List<String> imageUrls = [];
       for (var img in images) {
         final url = await CloudinaryService.uploadTurfImage(img);
         imageUrls.add(url);
       }
 
-      // Save to Firestore
+      // If hidden, save as 0
+      int pMorn = showMorning ? int.parse(priceMorningCtrl.text.trim()) : 0;
+      int pAfter = showAfternoon ? int.parse(priceAfternoonCtrl.text.trim()) : 0;
+      int pEven = showEvening ? int.parse(priceEveningCtrl.text.trim()) : 0;
+      int pNight = showNight ? int.parse(priceNightCtrl.text.trim()) : 0;
+
       await FirebaseFirestore.instance.collection("turfs").doc(turfId).set({
-        "turfId": turfId,
-        "ownerId": uid,
+        "turf_id": turfId,
+        "owner_id": uid,
         "turf_name": nameCtrl.text.trim(),
         "address": addressCtrl.text.trim(),
         "city": selectedCity,
-        "description": descCtrl.text.trim(), // 2. SAVE DESCRIPTION
-        "price_per_hour": int.parse(priceCtrl.text.trim()),
-        "open_time": openingTime != null ? formatTime12(openingTime!) : "06:00 AM",
-        "close_time": closingTime != null ? formatTime12(closingTime!) : "11:00 PM",
+        "description": descCtrl.text.trim(),
+
+        "price_morning": pMorn,
+        "price_afternoon": pAfter,
+        "price_evening": pEven,
+        "price_night": pNight,
+
+        "open_time": formatTime12(openingTime!),
+        "close_time": formatTime12(closingTime!),
         "images": imageUrls,
         "rating": "0.0",
         "createdAt": FieldValue.serverTimestamp(),
@@ -107,15 +155,11 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
       }, SetOptions(merge: true));
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Turf added successfully!")),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Turf added successfully!")));
         Navigator.pop(context);
       }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Error: $e")),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Error: $e")));
     } finally {
       if (mounted) setState(() => isSaving = false);
     }
@@ -126,11 +170,11 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
       context: context,
       initialTime: TimeOfDay.now(),
       builder: (context, child) => Theme(
-          data: ThemeData.dark().copyWith(
-            colorScheme: ColorScheme.dark(
-                primary: accentColor, onPrimary: Colors.black, surface: cardColor, onSurface: Colors.white),
-          ),
-          child: child!),
+        data: ThemeData.dark().copyWith(
+          colorScheme: ColorScheme.dark(primary: accentColor, onPrimary: Colors.black, surface: cardColor, onSurface: Colors.white),
+        ),
+        child: child!,
+      ),
     );
     if (t != null) setState(() => openingTime = t);
   }
@@ -140,17 +184,24 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
       context: context,
       initialTime: TimeOfDay.now(),
       builder: (context, child) => Theme(
-          data: ThemeData.dark().copyWith(
-            colorScheme: ColorScheme.dark(
-                primary: accentColor, onPrimary: Colors.black, surface: cardColor, onSurface: Colors.white),
-          ),
-          child: child!),
+        data: ThemeData.dark().copyWith(
+          colorScheme: ColorScheme.dark(primary: accentColor, onPrimary: Colors.black, surface: cardColor, onSurface: Colors.white),
+        ),
+        child: child!,
+      ),
     );
     if (t != null) setState(() => closingTime = t);
   }
 
   @override
   Widget build(BuildContext context) {
+    // Check Visibility dynamically in build
+    bool showMorning = isSessionActive(6, 12);
+    bool showAfternoon = isSessionActive(12, 17);
+    bool showEvening = isSessionActive(17, 24);
+    bool showNight = isSessionActive(0, 6);
+    bool anyTimeSelected = openingTime != null && closingTime != null;
+
     return Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
@@ -191,10 +242,7 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: inputColor,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
+                            decoration: BoxDecoration(color: inputColor, borderRadius: BorderRadius.circular(16)),
                             child: DropdownButtonHideUnderline(
                               child: DropdownButton<String>(
                                 value: selectedCity,
@@ -204,10 +252,7 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
                                 isExpanded: true,
                                 style: const TextStyle(color: Colors.white, fontSize: 16),
                                 items: cities.map((String city) {
-                                  return DropdownMenuItem<String>(
-                                    value: city,
-                                    child: Text(city),
-                                  );
+                                  return DropdownMenuItem<String>(value: city, child: Text(city));
                                 }).toList(),
                                 onChanged: (val) => setState(() => selectedCity = val),
                               ),
@@ -217,12 +262,14 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
                       ),
                     ),
 
-                    // 3. NEW DESCRIPTION INPUT (Multi-line)
                     buildInput("Description", descCtrl, icon: Icons.description_outlined, maxLines: 3),
 
-                    buildInput("Price Per Hour (₹)", priceCtrl, type: TextInputType.number, icon: Icons.currency_rupee),
+                    const SizedBox(height: 10),
 
-                    const SizedBox(height: 20),
+                    // --- TIME PICKERS (Moved Up) ---
+                    // We move this UP because price depends on it
+                    const Text("Operating Hours", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(child: GestureDetector(onTap: pickOpeningTime, child: _timeBox("Opening", openingTime))),
@@ -230,6 +277,43 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
                         Expanded(child: GestureDetector(onTap: pickClosingTime, child: _timeBox("Closing", closingTime))),
                       ],
                     ),
+
+                    const SizedBox(height: 30),
+
+                    // --- DYNAMIC PRICING SECTION ---
+                    if (anyTimeSelected) ...[
+                      const Text("Session Pricing (Per Hour)",
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                      const SizedBox(height: 16),
+
+                      if (showMorning)
+                        buildInput("Morning (6 AM - 12 PM)", priceMorningCtrl, type: TextInputType.number, icon: Icons.wb_sunny_outlined),
+
+                      if (showAfternoon)
+                        buildInput("Afternoon (12 PM - 5 PM)", priceAfternoonCtrl, type: TextInputType.number, icon: Icons.wb_sunny),
+
+                      if (showEvening)
+                        buildInput("Evening (5 PM - 12 AM)", priceEveningCtrl, type: TextInputType.number, icon: Icons.nights_stay_outlined),
+
+                      if (showNight)
+                        buildInput("Night (12 AM - 6 AM)", priceNightCtrl, type: TextInputType.number, icon: Icons.bedtime),
+                    ] else ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                            color: Colors.blueGrey.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.blueGrey.withOpacity(0.5))
+                        ),
+                        child: const Text(
+                          "ℹ️ Select Opening & Closing times above to unlock pricing options.",
+                          style: TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                    // --------------------------------
 
                     const SizedBox(height: 30),
                     const Text("Turf Images", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
@@ -275,7 +359,6 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
     );
   }
 
-  // --- UPDATED HELPER WIDGET ---
   Widget buildInput(String label, TextEditingController ctrl,
       {TextInputType type = TextInputType.text, required IconData icon, int maxLines = 1}) {
     return Padding(
@@ -288,13 +371,12 @@ class _AddTurfScreenState extends State<AddTurfScreen> {
           TextFormField(
             controller: ctrl,
             keyboardType: type,
-            maxLines: maxLines, // Updated to support multiple lines
+            maxLines: maxLines,
             style: const TextStyle(color: Colors.white, fontSize: 16),
             validator: (v) => v!.isEmpty ? "Required" : null,
             decoration: InputDecoration(
               filled: true, fillColor: inputColor,
               prefixIcon: Padding(
-                // Adjust icon alignment for tall text boxes
                 padding: EdgeInsets.only(bottom: maxLines > 1 ? 40 : 0),
                 child: Icon(icon, color: Colors.white54, size: 20),
               ),
